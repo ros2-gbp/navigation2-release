@@ -72,6 +72,8 @@ void Optimizer::initialize(
 void Optimizer::shutdown()
 {
   noise_generator_.shutdown();
+  critics_data_.motion_model.reset();
+  motion_model_.reset();
 }
 
 void Optimizer::getParams()
@@ -185,7 +187,7 @@ void Optimizer::getParams()
       "Sign of the parameter ay_min is incorrect, consider setting it negative.");
   }
 
-  getParam(motion_model_name, "motion_model", std::string("diff_drive"));
+  getParam(motion_model_name, "motion_model", std::string("diff_drive"), ParameterType::Static);
 
   if (s.batch_size == 0u || s.batch_size > 100000u) {
     RCLCPP_WARN(
@@ -290,6 +292,7 @@ std::tuple<geometry_msgs::msg::TwistStamped, Eigen::ArrayXXf> Optimizer::evalCon
   bool trajectory_valid = true;
 
   do {
+    critics_data_.fail_flag = false;
     optimize();
     optimal_trajectory = getOptimizedTrajectory();
     switch (trajectory_validator_->validateTrajectory(
@@ -679,7 +682,8 @@ void Optimizer::updateControlSequence()
 
   auto costs_normalized = costs_ - costs_.minCoeff();
   const float inv_temp = 1.0f / s.temperature;
-  auto softmaxes = (-inv_temp * costs_normalized).exp().eval();
+  constexpr float kMaxExponent = 80.0f;
+  auto softmaxes = ((-inv_temp * costs_normalized).cwiseMax(-kMaxExponent)).exp().eval();
   softmaxes /= softmaxes.sum();
 
   auto softmax_mat = softmaxes.matrix();
@@ -719,6 +723,8 @@ void Optimizer::setMotionModel(const std::string & motion_model_name)
   auto node = parent_.lock();
   const std::string plugin_ns = name_ + "." + motion_model_name;
   std::string plugin_type;
+  critics_data_.motion_model.reset();
+  motion_model_.reset();
   motion_model_loader_ =
     std::make_unique<pluginlib::ClassLoader<MotionModel>>(
     "nav2_mppi_controller", "mppi::MotionModel");
@@ -756,8 +762,19 @@ void Optimizer::setSpeedLimit(double speed_limit, bool percentage)
       s.constraints.vy = s.base_constraints.vy * ratio;
       s.constraints.wz = s.base_constraints.wz * ratio;
     } else {
-      // Speed limit is expressed in absolute value
-      double ratio = speed_limit / s.base_constraints.vx_max;
+      // Speed limit is expressed in absolute value. It is relative to vx_max,
+      // or to |vx_min| for reverse-only configurations (vx_max == 0).
+      const float v_ref = s.base_constraints.vx_max != 0.0f ?
+        s.base_constraints.vx_max : std::fabs(s.base_constraints.vx_min);
+      if (v_ref == 0.0f) {
+        RCLCPP_ERROR(
+          logger_,
+          "Rejected absolute speed limit of %f m/s: vx_max and vx_min are both zero, "
+          "so there is no reference speed to scale against. Keeping current constraints.",
+          speed_limit);
+        return;
+      }
+      double ratio = speed_limit / v_ref;
       s.constraints.vx_max = s.base_constraints.vx_max * ratio;
       s.constraints.vx_min = s.base_constraints.vx_min * ratio;
       s.constraints.vy = s.base_constraints.vy * ratio;
