@@ -15,11 +15,12 @@
 import unittest
 
 from geometry_msgs.msg import Point32, Polygon
+from nav2_msgs.msg import Costmap
 from nav2_simple_commander.costmap_2d import PyCostmap2D
 from nav2_simple_commander.footprint_collision_checker import FootprintCollisionChecker
-from nav_msgs.msg import OccupancyGrid
 
 LETHAL_OBSTACLE = 254
+NO_INFORMATION = 255
 
 
 class TestFootprintCollisionChecker(unittest.TestCase):
@@ -34,12 +35,12 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         # Test if point cost is calculated correctly
         # Create test grid 10 pixels wide by 10 pixels long, at 1 meters per pixel
         # AKA 10 meters x 10 meters
-        occupancyGrid_ = OccupancyGrid()
-        occupancyGrid_.info.resolution = 1.0
-        occupancyGrid_.info.width = 10
-        occupancyGrid_.info.height = 10
-        occupancyGrid_.info.origin.position.x = 0.0
-        occupancyGrid_.info.origin.position.y = 0.0
+        occupancyGrid_ = Costmap()
+        occupancyGrid_.metadata.resolution = 1.0
+        occupancyGrid_.metadata.size_x = 10
+        occupancyGrid_.metadata.size_y = 10
+        occupancyGrid_.metadata.origin.position.x = 0.0
+        occupancyGrid_.metadata.origin.position.y = 0.0
         map_data = [0] * 10 * 10
         occupancyGrid_.data = map_data
         costmap_ = PyCostmap2D(occupancyGrid_)
@@ -53,12 +54,12 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         # Create test grid 10 pixels wide by 10 pixels long, at 1 meters per pixel
         # AKA 10 meters x 10 meters
         # Map origin is at (5,5) of world coordinates
-        occupancyGrid_ = OccupancyGrid()
-        occupancyGrid_.info.resolution = 1.0
-        occupancyGrid_.info.width = 10
-        occupancyGrid_.info.height = 10
-        occupancyGrid_.info.origin.position.x = 5.0
-        occupancyGrid_.info.origin.position.y = 5.0
+        occupancyGrid_ = Costmap()
+        occupancyGrid_.metadata.resolution = 1.0
+        occupancyGrid_.metadata.size_x = 10
+        occupancyGrid_.metadata.size_y = 10
+        occupancyGrid_.metadata.origin.position.x = 5.0
+        occupancyGrid_.metadata.origin.position.y = 5.0
         map_data = [0] * 10 * 10
         occupancyGrid_.data = map_data
         costmap_ = PyCostmap2D(occupancyGrid_)
@@ -74,12 +75,12 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         # Test if line cost is calculated correctly
         # Create test grid 10 pixels wide by 10 pixels long, at 1 meters per pixel
         # AKA 10 meters x 10 meters
-        occupancyGrid_ = OccupancyGrid()
-        occupancyGrid_.info.resolution = 1.0
-        occupancyGrid_.info.width = 10
-        occupancyGrid_.info.height = 10
-        occupancyGrid_.info.origin.position.x = 0.0
-        occupancyGrid_.info.origin.position.y = 0.0
+        occupancyGrid_ = Costmap()
+        occupancyGrid_.metadata.resolution = 1.0
+        occupancyGrid_.metadata.size_x = 10
+        occupancyGrid_.metadata.size_y = 10
+        occupancyGrid_.metadata.origin.position.x = 0.0
+        occupancyGrid_.metadata.origin.position.y = 0.0
         map_data = [0] * 10 * 10
         occupancyGrid_.data = map_data
         costmap_ = PyCostmap2D(occupancyGrid_)
@@ -88,16 +89,85 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         self.assertRaises(IndexError, fcc_.lineCost, 0, 15, 0, 9, 1)
         self.assertEqual(fcc_.lineCost(0, 9, 0, 9, 1), 0.0)
 
+    def test_lineCost_steep_edges(self):
+        # A steep edge must not jump over a lethal cell between its endpoints.
+        cases = [
+            ((2, 2), (3, 12), (2, 4)),
+            ((3, 12), (2, 2), (2, 4)),
+            ((3, 2), (2, 12), (2, 8)),
+            ((2, 12), (3, 2), (2, 8)),
+        ]
+        for start, end, obstacle in cases:
+            for transpose in (False, True):
+                with self.subTest(start=start, end=end, transpose=transpose):
+                    x0, y0 = start[::-1] if transpose else start
+                    x1, y1 = end[::-1] if transpose else end
+                    ox, oy = obstacle[::-1] if transpose else obstacle
+                    message = Costmap()
+                    message.metadata.resolution = 0.05
+                    message.metadata.size_x = 20
+                    message.metadata.size_y = 20
+                    data = [0] * 400
+                    data[oy * 20 + ox] = LETHAL_OBSTACLE
+                    message.data = data
+                    checker = FootprintCollisionChecker()
+                    checker.setCostmap(PyCostmap2D(message))
+                    self.assertEqual(checker.lineCost(x0, x1, y0, y1), LETHAL_OBSTACLE)
+
+    def test_footprintCost_steep_edge(self):
+        # A valid rectangle with a steep side crosses lethal cell (2, 4).
+        message = Costmap()
+        message.metadata.resolution = 0.05
+        message.metadata.size_x = 20
+        message.metadata.size_y = 20
+        data = [0] * 400
+        data[4 * 20 + 2] = LETHAL_OBSTACLE
+        message.data = data
+        checker = FootprintCollisionChecker()
+        checker.setCostmap(PyCostmap2D(message))
+        points = [
+            Point32(x=x * 0.05 + 0.025, y=y * 0.05 + 0.025)
+            for x, y in [(2, 2), (3, 12), (13, 11), (12, 1)]
+        ]
+        for vertices in (points, points[::-1]):
+            with self.subTest(vertices=vertices):
+                self.assertEqual(
+                    checker.footprintCost(Polygon(points=vertices)), LETHAL_OBSTACLE)
+
+    def test_footprintCost_lethal_precedence(self):
+        message = Costmap()
+        message.metadata.resolution = 1.0
+        message.metadata.size_x = 10
+        message.metadata.size_y = 10
+        data = [0] * 100
+        data[2 * 10 + 4] = NO_INFORMATION
+        message.data = data
+        costmap = PyCostmap2D(message)
+        checker = FootprintCollisionChecker()
+        checker.setCostmap(costmap)
+        points = [
+            Point32(x=x, y=y)
+            for x, y in [(2.5, 2.5), (6.5, 2.5), (6.5, 6.5), (2.5, 6.5)]
+        ]
+        self.assertEqual(checker.footprintCost(Polygon(points=points)), NO_INFORMATION)
+
+        costmap.setCost(6, 4, LETHAL_OBSTACLE)
+        # Check every starting vertex, including when the lethal edge is the closing edge.
+        for start in range(len(points)):
+            with self.subTest(start=start):
+                footprint = Polygon(points=points[start:] + points[:start])
+                self.assertEqual(checker.footprintCost(footprint), LETHAL_OBSTACLE)
+
     def test_footprintCost(self):
         # Test if footprint cost is calculated correctly
         # Create test grid 10 pixels wide by 10 pixels long, at 1 meters per pixel
         # AKA 10 meters x 10 meters
-        occupancyGrid_ = OccupancyGrid()
-        occupancyGrid_.info.resolution = 1.0
-        occupancyGrid_.info.width = 10
-        occupancyGrid_.info.height = 10
-        occupancyGrid_.info.origin.position.x = 0.0
-        occupancyGrid_.info.origin.position.y = 0.0
+        occupancyGrid_ = Costmap()
+        occupancyGrid_.metadata.resolution = 1.0
+        occupancyGrid_.metadata.size_x = 10
+        occupancyGrid_.metadata.size_y = 10
+        occupancyGrid_.metadata.origin.position.x = 0.0
+        occupancyGrid_.metadata.origin.position.y = 0.0
         map_data = [0] * 10 * 10
         occupancyGrid_.data = map_data
         costmap_ = PyCostmap2D(occupancyGrid_)
@@ -105,26 +175,28 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         fcc_.setCostmap(costmap_)
         # Create square footprint 1m x 1m
         footprint = Polygon()
+        points = []
         point = Point32()
         point.x = 0.0
         point.y = 0.0
         point.z = 0.0
-        footprint.points.append(point)
+        points.append(point)
         point = Point32()
         point.x = 1.0
         point.y = 1.0
         point.z = 0.0
-        footprint.points.append(point)
+        points.append(point)
         point = Point32()
         point.x = 1.0
         point.y = 0.0
         point.z = 0.0
-        footprint.points.append(point)
+        points.append(point)
         point = Point32()
         point.x = 0.0
         point.y = 1.0
         point.z = 0.0
-        footprint.points.append(point)
+        points.append(point)
+        footprint.points = points
         self.assertEqual(fcc_.footprintCost(footprint), 0.0)
         # Test none-zero cost
         # Create in the map center a full box of cost value 100
@@ -144,7 +216,8 @@ class TestFootprintCollisionChecker(unittest.TestCase):
         point.x = 30.0
         point.y = 5.0
         point.z = 3.0
-        footprint.points.append(point)
+        points.append(point)
+        footprint.points = points
         self.assertEqual(fcc_.footprintCost(footprint), LETHAL_OBSTACLE)
 
 

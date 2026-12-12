@@ -16,7 +16,12 @@
 #include <string>
 #include <memory>
 
-#include "rclcpp/rclcpp.hpp"
+#include "nav2_ros_common/qos_profiles.hpp"
+#include "rclcpp/executors.hpp"
+#include "rclcpp/logging.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/utilities.hpp"
 #include "nav2_map_server/map_io.hpp"
 #include "test_constants/test_constants.h"
 
@@ -41,12 +46,23 @@ public:
 
     map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
       "map",
-      rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
+      nav2::qos::LatchedPublisherQoS());
     map_pub_->publish(msg);
+
+    nav_msgs::msg::OccupancyGrid malformed_msg = msg;
+    malformed_msg.info.width = 2;
+    malformed_msg.info.height = 2;
+    malformed_msg.data.clear();
+
+    malformed_map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
+      "malformed_map",
+      nav2::qos::LatchedPublisherQoS());
+    malformed_map_pub_->publish(malformed_msg);
   }
 
 protected:
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map_pub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr malformed_map_pub_;
 };
 
 int main(int argc, char ** argv)

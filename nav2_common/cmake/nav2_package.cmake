@@ -27,12 +27,12 @@ macro(nav2_package)
       "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
   endif()
 
-  # Default to C++17
+  # Default to C++20
   if(NOT CMAKE_CXX_STANDARD)
-    if ("cxx_std_17" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-      set(CMAKE_CXX_STANDARD 17)
+    if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+      set(CMAKE_CXX_STANDARD 20)
     else()
-      message( FATAL_ERROR "cxx_std_17 could not be found.")
+      message(FATAL_ERROR "cxx_std_20 could not be found.")
     endif()
   endif()
 
@@ -48,6 +48,15 @@ macro(nav2_package)
     set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} --coverage")
   endif()
 
+  # Keep libraries mapped after dlclose().
+  # Allows nodes to clean up after entities that a plugin created, after plugin unload.
+  include(CheckLinkerFlag)
+  check_linker_flag(CXX "LINKER:-z,nodelete" NAV2_LINKER_HAS_NODELETE)
+  if(NAV2_LINKER_HAS_NODELETE)
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,-z,nodelete")
+    set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,-z,nodelete")
+  endif()
+
   # Defaults for Microsoft C++ compiler
   if(MSVC)
     # https://blog.kitware.com/create-dlls-on-windows-without-declspec-using-new-cmake-export-all-feature/
@@ -60,3 +69,38 @@ macro(nav2_package)
     )
   endif()
 endmacro()
+
+# The ros_isolated functions only exist in Kilted and newer releases
+option(USE_ISOLATED_TESTS "Enable ros_isolated_test" OFF)
+
+function(nav2_add_test target)
+  if(COMMAND ament_add_ros_isolated_test AND USE_ISOLATED_TESTS)
+    ament_add_ros_isolated_test(${target} ${ARGN})
+  else()
+    ament_add_test(${target} ${ARGN})
+  endif()
+endfunction()
+
+function(nav2_add_gtest target)
+  if(COMMAND ament_add_ros_isolated_gtest AND USE_ISOLATED_TESTS)
+    ament_add_ros_isolated_gtest(${target} ${ARGN})
+  else()
+    ament_add_gtest(${target} ${ARGN})
+  endif()
+endfunction()
+
+function(nav2_add_pytest_test target)
+  if(COMMAND ament_add_ros_isolated_pytest_test AND USE_ISOLATED_TESTS)
+    ament_add_ros_isolated_pytest_test(${target} ${ARGN})
+  else()
+    ament_add_pytest_test(${target} ${ARGN})
+  endif()
+endfunction()
+
+function(nav2_add_gmock target)
+  if(COMMAND ament_add_ros_isolated_gmock AND USE_ISOLATED_TESTS)
+    ament_add_ros_isolated_gmock(${target} ${ARGN})
+  else()
+    ament_add_gmock(${target} ${ARGN})
+  endif()
+endfunction()

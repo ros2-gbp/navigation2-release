@@ -17,63 +17,31 @@
 #include <mutex>
 
 #include "nav2_costmap_2d/costmap_subscriber.hpp"
+#include "nav2_ros_common/validate_messages.hpp"
 
 namespace nav2_costmap_2d
 {
-
-constexpr int costmapUpdateQueueDepth = 10;
-
-CostmapSubscriber::CostmapSubscriber(
-  const nav2_util::LifecycleNode::WeakPtr & parent,
-  const std::string & topic_name)
-: topic_name_(topic_name)
-{
-  auto node = parent.lock();
-  logger_ = node->get_logger();
-  costmap_sub_ = node->create_subscription<nav2_msgs::msg::Costmap>(
-    topic_name_,
-    rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),
-    std::bind(&CostmapSubscriber::costmapCallback, this, std::placeholders::_1));
-  costmap_update_sub_ = node->create_subscription<nav2_msgs::msg::CostmapUpdate>(
-    topic_name_ + "_updates",
-    rclcpp::QoS(rclcpp::KeepLast(costmapUpdateQueueDepth)).transient_local().reliable(),
-    std::bind(&CostmapSubscriber::costmapUpdateCallback, this, std::placeholders::_1));
-}
-
-CostmapSubscriber::CostmapSubscriber(
-  const rclcpp::Node::WeakPtr & parent,
-  const std::string & topic_name)
-: topic_name_(topic_name)
-{
-  auto node = parent.lock();
-  logger_ = node->get_logger();
-  costmap_sub_ = node->create_subscription<nav2_msgs::msg::Costmap>(
-    topic_name_,
-    rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable(),
-    std::bind(&CostmapSubscriber::costmapCallback, this, std::placeholders::_1));
-  costmap_update_sub_ = node->create_subscription<nav2_msgs::msg::CostmapUpdate>(
-    topic_name_ + "_updates",
-    rclcpp::QoS(rclcpp::KeepLast(costmapUpdateQueueDepth)).transient_local().reliable(),
-    std::bind(&CostmapSubscriber::costmapUpdateCallback, this, std::placeholders::_1));
-}
 
 std::shared_ptr<Costmap2D> CostmapSubscriber::getCostmap()
 {
   if (!isCostmapReceived()) {
     throw std::runtime_error("Costmap is not available");
   }
-  if (costmap_msg_) {
-    processCurrentCostmapMsg();
-  }
+  processCurrentCostmapMsg();
   return costmap_;
 }
 
-void CostmapSubscriber::costmapCallback(const nav2_msgs::msg::Costmap::SharedPtr msg)
+void CostmapSubscriber::costmapCallback(const nav2_msgs::msg::Costmap::ConstSharedPtr & msg)
 {
-  {
-    std::lock_guard<std::mutex> lock(costmap_msg_mutex_);
-    costmap_msg_ = msg;
+  if (!nav2::validateMsg(*msg)) {
+    RCLCPP_ERROR(logger_, "Received costmap message is malformed. Rejecting.");
+    return;
   }
+
+  std::lock_guard<std::recursive_mutex> lock(costmap_msg_mutex_);
+  costmap_msg_ = msg;
+  frame_id_ = costmap_msg_->header.frame_id;
+
   if (!isCostmapReceived()) {
     costmap_ = std::make_shared<Costmap2D>(
       msg->metadata.size_x, msg->metadata.size_y,
@@ -85,27 +53,35 @@ void CostmapSubscriber::costmapCallback(const nav2_msgs::msg::Costmap::SharedPtr
 }
 
 void CostmapSubscriber::costmapUpdateCallback(
-  const nav2_msgs::msg::CostmapUpdate::SharedPtr update_msg)
+  const nav2_msgs::msg::CostmapUpdate::ConstSharedPtr & update_msg)
 {
   if (isCostmapReceived()) {
-    if (costmap_msg_) {
-      processCurrentCostmapMsg();
-    }
+    processCurrentCostmapMsg();
 
     std::lock_guard<Costmap2D::mutex_t> lock(*(costmap_->getMutex()));
 
-    auto map_cell_size_x = costmap_->getSizeInCellsX();
-    auto map_call_size_y = costmap_->getSizeInCellsY();
+    const auto map_cell_size_x = costmap_->getSizeInCellsX();
+    const auto map_cell_size_y = costmap_->getSizeInCellsY();
 
-    if (map_cell_size_x < update_msg->x + update_msg->size_x ||
-      map_call_size_y < update_msg->y + update_msg->size_y)
+    // Note: The upper bound comparison is rearranged to prevent overflow
+    if (update_msg->x > map_cell_size_x ||
+      update_msg->size_x > map_cell_size_x - update_msg->x ||
+      update_msg->y > map_cell_size_y ||
+      update_msg->size_y > map_cell_size_y - update_msg->y)
     {
       RCLCPP_WARN(
-        logger_, "Update area outside of original map area. Costmap bounds: %d X %d, "
-        "Update origin: %d, %d  bounds: %d X %d", map_cell_size_x, map_call_size_y,
+        logger_, "Update area outside of original map area. Costmap bounds: %u X %u, "
+        "Update origin: %u, %u  bounds: %u X %u", map_cell_size_x, map_cell_size_y,
         update_msg->x, update_msg->y, update_msg->size_x, update_msg->size_y);
       return;
     }
+
+    if (!nav2::validateMsg(*update_msg)) {
+      RCLCPP_WARN(
+        logger_, "Received costmap update message is malformed. Rejecting.");
+      return;
+    }
+
     unsigned char * master_array = costmap_->getCharMap();
     // copy update msg row-wise
     for (size_t y = 0; y < update_msg->size_y; ++y) {
@@ -124,6 +100,9 @@ void CostmapSubscriber::costmapUpdateCallback(
 void CostmapSubscriber::processCurrentCostmapMsg()
 {
   std::scoped_lock lock(*(costmap_->getMutex()), costmap_msg_mutex_);
+  if (!costmap_msg_) {
+    return;
+  }
   if (haveCostmapParametersChanged()) {
     costmap_->resizeMap(
       costmap_msg_->metadata.size_x, costmap_msg_->metadata.size_y,

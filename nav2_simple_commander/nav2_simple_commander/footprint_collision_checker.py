@@ -81,16 +81,21 @@ class FootprintCollisionChecker:
             if x1 is None or y1 is None:
                 return LETHAL_OBSTACLE
 
-            footprint_cost = max(float(self.lineCost(x0, x1, y0, y1)), footprint_cost)
+            line_cost = float(self.lineCost(x0, x1, y0, y1))
+            if line_cost == LETHAL_OBSTACLE:
+                return line_cost
+
+            footprint_cost = max(line_cost, footprint_cost)
             x0 = x1
             y0 = y1
 
-            if footprint_cost == LETHAL_OBSTACLE:
-                return footprint_cost
+        line_cost = float(self.lineCost(xstart, x1, ystart, y1))
+        if line_cost == LETHAL_OBSTACLE:
+            return line_cost
+        return max(line_cost, footprint_cost)
 
-        return max(float(self.lineCost(xstart, x1, ystart, y1)), footprint_cost)
-
-    def lineCost(self, x0, x1, y0, y1, step_size=0.5):
+    def lineCost(self, x0: float, x1: float,
+                 y0: float, y1: float, step_size: float = 0.5):
         """
         Iterate over all the points along a line and check for collision.
 
@@ -100,7 +105,7 @@ class FootprintCollisionChecker:
             y0 (float): Ordinate of the initial point in map coordinates
             x1 (float): Abscissa of the final point in map coordinates
             y1 (float): Ordinate of the final point in map coordinates
-            step_size (float): Optional, Increments' resolution, defaults to 0.5
+            step_size (float): Optional, step along the longer axis, defaults to 0.5
 
         Returns
         -------
@@ -110,12 +115,15 @@ class FootprintCollisionChecker:
         """
         line_cost = 0.0
         point_cost = -1.0
+        if x0 == x1 and y0 == y1:
+            return float(self.pointCost(int(x0), int(y0)))
+
         line_iterator = LineIterator(x0, y0, x1, y1, step_size)
 
         while line_iterator.isValid():
-            point_cost = self.pointCost(
+            point_cost = float(self.pointCost(
                 int(line_iterator.getX()), int(line_iterator.getY())
-            )
+            ))
 
             if point_cost == LETHAL_OBSTACLE:
                 return point_cost
@@ -186,7 +194,8 @@ class FootprintCollisionChecker:
         self.costmap_ = costmap
         return None
 
-    def footprintCostAtPose(self, x: float, y: float, theta: float, footprint: Polygon):
+    def footprintCostAtPose(self, x: float, y: float,
+                            theta: float, footprint: Polygon):
         """
         Get the cost of a footprint at a specific Pose in map coordinates.
 

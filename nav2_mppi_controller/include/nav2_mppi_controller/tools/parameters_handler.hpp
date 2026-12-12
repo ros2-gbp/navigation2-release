@@ -15,6 +15,7 @@
 #ifndef NAV2_MPPI_CONTROLLER__TOOLS__PARAMETERS_HANDLER_HPP_
 #define NAV2_MPPI_CONTROLLER__TOOLS__PARAMETERS_HANDLER_HPP_
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <type_traits>
@@ -22,8 +23,12 @@
 #include <utility>
 #include <vector>
 
-#include "nav2_util/node_utils.hpp"
-#include "rclcpp/rclcpp.hpp"
+#include "nav2_ros_common/lifecycle_node.hpp"
+#include "nav2_ros_common/node_utils.hpp"
+#include "rclcpp/logger.hpp"
+#include "rclcpp/logging.hpp"
+#include "rclcpp/node_interfaces/node_parameters_interface.hpp"
+#include "rclcpp/parameter.hpp"
 #include "rclcpp/parameter_value.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 
@@ -36,15 +41,15 @@ enum class ParameterType { Dynamic, Static };
 
 /**
  * @class mppi::ParametersHandler
- * @brief Handles getting parameters and dynamic parmaeter changes
+ * @brief Handles getting parameters and dynamic parameter changes
  */
 class ParametersHandler
 {
 public:
-  using get_param_func_t = void (const rclcpp::Parameter & param);
+  using get_param_func_t = void (const rclcpp::Parameter & param,
+    rcl_interfaces::msg::SetParametersResult & result);
   using post_callback_t = void ();
   using pre_callback_t = void ();
-
   /**
     * @brief Constructor for mppi::ParametersHandler
     */
@@ -55,7 +60,7 @@ public:
     * @param parent Weak ptr to node
     */
   explicit ParametersHandler(
-    const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent);
+    const nav2::LifecycleNode::WeakPtr & parent, std::string & name);
 
   /**
     * @brief Destructor for mppi::ParametersHandler
@@ -68,15 +73,26 @@ public:
   void start();
 
   /**
-    * @brief Dynamic parameter callback
-    * @param parameter Parameter changes to process
-    * @return Set Parameter Result
+    * @brief Validate incoming parameter updates before applying them.
+    * This callback is triggered when one or more parameters are about to be updated.
+    * It checks the validity of parameter values and rejects updates that would lead
+    * to invalid or inconsistent configurations
+    * @param parameters List of parameters that are being updated.
+    * @return rcl_interfaces::msg::SetParametersResult Result indicating whether the update is accepted.
     */
-  rcl_interfaces::msg::SetParametersResult dynamicParamsCallback(
-    std::vector<rclcpp::Parameter> parameters);
+  rcl_interfaces::msg::SetParametersResult validateParameterUpdatesCallback(
+    const std::vector<rclcpp::Parameter> & parameters);
 
   /**
-    * @brief Get an object to retreive parameters
+   * @brief Apply parameter updates after validation
+   * This callback is executed when parameters have been successfully updated.
+   * It updates the internal configuration of the node with the new parameter values.
+   * @param parameters List of parameters that have been updated.
+   */
+  void updateParametersCallback(const std::vector<rclcpp::Parameter> & parameters);
+
+  /**
+    * @brief Get an object to retrieve parameters
     * @param ns Namespace to get parameters within
     * @return Parameter getter object
     */
@@ -94,15 +110,17 @@ public:
     * @param callback Callback function
     */
   template<typename T>
-  void addPreCallback(T && callback);
+  void addPreCallback(const std::string & name, T && callback);
 
   /**
     * @brief Set a parameter to a dynamic parameter callback
     * @param setting Parameter
     * @param name Name of parameter
+    * @param param_type Type of parameter (dynamic or static)
     */
   template<typename T>
-  void setDynamicParamCallback(T & setting, const std::string & name);
+  void setParamCallback(
+    T & setting, const std::string & name, ParameterType param_type = ParameterType::Dynamic);
 
   /**
     * @brief Get mutex lock for changing parameters
@@ -114,12 +132,20 @@ public:
   }
 
   /**
-    * @brief Set a parameter to a dynamic parameter callback
+    * @brief register a function to be called when setting a parameter
+    *
+    * The callback function is expected to behave as follows.
+    * Successful parameter changes should not interfere with
+    * the result parameter.
+    * Unsuccessful parameter changes should set the result.successful = false
+    * The result.reason should have "\n" appended if not empty before
+    * appending the reason that setting THIS parameter has failed.
+    *
     * @param name Name of parameter
     * @param callback Parameter callback
     */
   template<typename T>
-  void addDynamicParamCallback(const std::string & name, T && callback);
+  void addParamCallback(const std::string & name, T && callback);
 
 protected:
   /**
@@ -140,8 +166,11 @@ protected:
     * @param name Parameter name
     * @param node Node to set parameter via
     */
-  template<typename ParamT, typename SettingT, typename NodeT>
-  void setParam(SettingT & setting, const std::string & name, NodeT node) const;
+  template<typename ParamT, typename SettingT>
+  void setParam(
+    SettingT & setting,
+    const std::string & name,
+    nav2::LifecycleNode::SharedPtr node) const;
 
   /**
     * @brief Converts parameter type to real types
@@ -155,15 +184,19 @@ protected:
   rclcpp::Logger logger_{rclcpp::get_logger("MPPIController")};
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
     on_set_param_handler_;
-  rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
+  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+    post_set_param_handler_;
+  nav2::LifecycleNode::WeakPtr node_;
   std::string node_name_;
+  std::string name_;
 
   bool verbose_{false};
 
-  std::unordered_map<std::string, std::function<get_param_func_t>>
-  get_param_callbacks_;
+  using param_callback_t = std::function<void (const rclcpp::Parameter &)>;
+  std::unordered_map<std::string,
+    std::vector<std::pair<const void *, param_callback_t>>> get_param_callbacks_;
+  std::unordered_map<std::string, std::function<get_param_func_t>> get_pre_callbacks_;
 
-  std::vector<std::function<pre_callback_t>> pre_callbacks_;
   std::vector<std::function<post_callback_t>> post_callbacks_;
 };
 
@@ -179,9 +212,9 @@ inline auto ParametersHandler::getParamGetter(const std::string & ns)
 }
 
 template<typename T>
-void ParametersHandler::addDynamicParamCallback(const std::string & name, T && callback)
+void ParametersHandler::addParamCallback(const std::string & name, T && callback)
 {
-  get_param_callbacks_[name] = callback;
+  get_param_callbacks_[name] = {{nullptr, callback}};
 }
 
 template<typename T>
@@ -191,9 +224,9 @@ void ParametersHandler::addPostCallback(T && callback)
 }
 
 template<typename T>
-void ParametersHandler::addPreCallback(T && callback)
+void ParametersHandler::addPreCallback(const std::string & name, T && callback)
 {
-  pre_callbacks_.push_back(callback);
+  get_pre_callbacks_[name] = callback;
 }
 
 template<typename SettingT, typename ParamT>
@@ -204,19 +237,16 @@ void ParametersHandler::getParam(
 {
   auto node = node_.lock();
 
-  nav2_util::declare_parameter_if_not_declared(
+  nav2::declare_parameter_if_not_declared(
     node, name, rclcpp::ParameterValue(default_value));
 
   setParam<ParamT>(setting, name, node);
-
-  if (param_type == ParameterType::Dynamic) {
-    setDynamicParamCallback(setting, name);
-  }
+  setParamCallback(setting, name, param_type);
 }
 
-template<typename ParamT, typename SettingT, typename NodeT>
+template<typename ParamT, typename SettingT>
 void ParametersHandler::setParam(
-  SettingT & setting, const std::string & name, NodeT node) const
+  SettingT & setting, const std::string & name, nav2::LifecycleNode::SharedPtr node) const
 {
   ParamT param_in{};
   node->get_parameter(name, param_in);
@@ -224,24 +254,44 @@ void ParametersHandler::setParam(
 }
 
 template<typename T>
-void ParametersHandler::setDynamicParamCallback(T & setting, const std::string & name)
+void ParametersHandler::setParamCallback(
+  T & setting, const std::string & name, ParameterType param_type)
 {
-  if (get_param_callbacks_.find(name) != get_param_callbacks_.end()) {
-    return;
+  const void * key = &setting;
+  if (auto it = get_param_callbacks_.find(name); it != get_param_callbacks_.end()) {
+    const auto & callbacks = it->second;
+    const bool overridden_or_registered = std::any_of(
+      callbacks.begin(), callbacks.end(),
+      [key](const auto & callback) {return callback.first == nullptr || callback.first == key;});
+    if (overridden_or_registered || param_type != ParameterType::Dynamic) {
+      return;
+    }
   }
 
-  auto callback = [this, &setting, name](const rclcpp::Parameter & param) {
+  auto dynamic_callback =
+    [this, &setting, name](
+    const rclcpp::Parameter & param) {
       setting = as<T>(param);
-
       if (verbose_) {
         RCLCPP_INFO(logger_, "Dynamic parameter changed: %s", std::to_string(param).c_str());
       }
     };
 
-  addDynamicParamCallback(name, callback);
+  auto static_callback =
+    [name](
+    const rclcpp::Parameter & param, rcl_interfaces::msg::SetParametersResult & result) {
+      std::string reason = "Rejected change to static parameter: " + std::to_string(param);
+      result.successful = false;
+      if (!result.reason.empty()) {
+        result.reason += "\n";
+      }
+      result.reason += reason;
+    };
 
-  if (verbose_) {
-    RCLCPP_INFO(logger_, "Dynamic Parameter added %s", name.c_str());
+  if (param_type == ParameterType::Dynamic) {
+    get_param_callbacks_[name].emplace_back(key, dynamic_callback);
+  } else {
+    addPreCallback(name, static_callback);
   }
 }
 

@@ -116,6 +116,7 @@ route_server:
     max_planning_time: 2.0                        # Maximum planning time (seconds)
     smooth_corners: true                          # Whether to smooth corners formed by adjacent edges or not
     smoothing_radius: 1.0                         # Radius of corner to fit into the corner
+    smoothing_angle_threshold: 2.9                # Angle threshold (rad). If angle > threshold, no smoothing is applied. This prevents unnecessary smoothing of largely straight segments caused by small differences or annotation error.
     costmap_topic: 'global_costmap/costmap_raw'   # Costmap topic when enable_nn_search is enabled. May also be used by the collision monitor operation and/or the costmap edge scorer if using the same topic to share resources.
 
     graph_file_loader: "GeoJsonGraphFileLoader"   # Name of default file loader
@@ -144,7 +145,7 @@ route_server:
     min_prune_dist_from_start: 0.10                     # Min distance from start node away from start pose to consider start node pruning as considering it as being passed (in case start pose is very close to a start node, but not exact)
     prune_goal: true                              # Whether pruning the goal nodes from the route due to being past the goal pose requested is possible (pose requests only)
     enable_nn_search: true                        # Whether to enable breadth first search considering the costmap to find the node closest to the start and edge poses, rather than using the euclidean nearest neighbor alone.
-    max_nn_search_iterations: 10000               # Maximum number of iterations for breadth-first search.
+    max_nn_search_iterations: 10000               # Maximum number of iterations for breadth-first search, for both the start and goal.
     num_nearest_nodes: 5                          # The number of nearest-neighbors to extract for breadth-first search to consider.
 ```
 
@@ -277,7 +278,7 @@ This route operation will trigger an external service when a graph node or edge 
 
 | Service                                          | Description                                                    |
 |--------------------------------------------------|----------------------------------------------------------------|
-| `route_server/set_route_graph`                   | Sets new route graph to use                                    |
+| `route_server/set_route_graph`                   | Sets new route graph to use (rejected while a route is running) |
 | `route_server/<DynamicEdgesScorer>/adjust_edges` | Sets adjust edge values and closure from 3rd party application |
 | `route_server/<ReroutingService>/reroute`        | Trigger a reroute from a 3rd party                             |
 

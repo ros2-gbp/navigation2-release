@@ -15,27 +15,18 @@
 #ifndef NAV2_WAYPOINT_FOLLOWER__PLUGINS__PHOTO_AT_WAYPOINT_HPP_
 #define NAV2_WAYPOINT_FOLLOWER__PLUGINS__PHOTO_AT_WAYPOINT_HPP_
 
-/**
- * While C++17 isn't the project standard. We have to force LLVM/CLang
- * to ignore deprecated declarations
- */
-#define _LIBCPP_NO_EXPERIMENTAL_DEPRECATION_WARNING_FILESYSTEM
-
-
 #include <filesystem>
 #include <mutex>
 #include <string>
 #include <exception>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp_components/register_node_macro.hpp"
+#include "rclcpp/logger.hpp"
 
 #include "sensor_msgs/msg/image.hpp"
 #include "nav2_core/waypoint_task_executor.hpp"
 #include "opencv2/core.hpp"
 #include "opencv2/opencv.hpp"
 #include "cv_bridge/cv_bridge.hpp"
-#include "image_transport/image_transport.hpp"
 
 
 namespace nav2_waypoint_follower
@@ -63,7 +54,7 @@ public:
    * @param plugin_name should be provided in nav2_params.yaml==> waypoint_follower
    */
   void initialize(
-    const rclcpp_lifecycle::LifecycleNode::WeakPtr & parent,
+    const nav2::LifecycleNode::WeakPtr & parent,
     const std::string & plugin_name);
 
 
@@ -83,7 +74,7 @@ public:
    *
    * @param msg
    */
-  void imageCallback(const sensor_msgs::msg::Image::SharedPtr msg);
+  void imageCallback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
 
   /**
    * @brief given a shared pointer to sensor::msg::Image type, make a deep copy to inputted cv Mat
@@ -91,7 +82,7 @@ public:
    * @param msg
    * @param mat
    */
-  static void deepCopyMsg2Mat(const sensor_msgs::msg::Image::SharedPtr & msg, cv::Mat & mat);
+  static void deepCopyMsg2Mat(const sensor_msgs::msg::Image::ConstSharedPtr & msg, cv::Mat & mat);
 
 protected:
   // to ensure safety when accessing global var curr_frame_
@@ -105,11 +96,11 @@ protected:
   // whether plugin is enabled
   bool is_enabled_;
   // current frame;
-  sensor_msgs::msg::Image::SharedPtr curr_frame_msg_;
+  sensor_msgs::msg::Image::ConstSharedPtr curr_frame_msg_;
   // global logger
   rclcpp::Logger logger_{rclcpp::get_logger("nav2_waypoint_follower")};
   // ros subscriber to get camera image
-  rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr camera_image_subscriber_;
+  nav2::Subscription<sensor_msgs::msg::Image>::SharedPtr camera_image_subscriber_;
 };
 }  // namespace nav2_waypoint_follower
 

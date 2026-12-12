@@ -33,6 +33,9 @@ void NavigateToPoseAction::on_tick()
     RCLCPP_ERROR(
       node_->get_logger(),
       "NavigateToPoseAction: goal not provided");
+    setOutput("error_code_id", ActionResult::SEND_GOAL_FAILURE);
+    setOutput("error_msg", "NavigateToPoseAction: goal not provided");
+    should_send_goal_ = false;
     return;
   }
   getInput("behavior_tree", goal_.behavior_tree);
@@ -41,12 +44,14 @@ void NavigateToPoseAction::on_tick()
 BT::NodeStatus NavigateToPoseAction::on_success()
 {
   setOutput("error_code_id", ActionResult::NONE);
+  setOutput("error_msg", "");
   return BT::NodeStatus::SUCCESS;
 }
 
 BT::NodeStatus NavigateToPoseAction::on_aborted()
 {
   setOutput("error_code_id", result_.result->error_code);
+  setOutput("error_msg", result_.result->error_msg);
   return BT::NodeStatus::FAILURE;
 }
 
@@ -54,6 +59,7 @@ BT::NodeStatus NavigateToPoseAction::on_cancelled()
 {
   // Set empty error code, action was cancelled
   setOutput("error_code_id", ActionResult::NONE);
+  setOutput("error_msg", "");
   return BT::NodeStatus::SUCCESS;
 }
 

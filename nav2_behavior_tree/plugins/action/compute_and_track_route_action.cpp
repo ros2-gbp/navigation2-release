@@ -63,6 +63,7 @@ BT::NodeStatus ComputeAndTrackRouteAction::on_success()
   resetFeedbackAndOutputPorts();
   setOutput("execution_duration", result_.result->execution_duration);
   setOutput("error_code_id", ActionResult::NONE);
+  setOutput("error_msg", "");
   return BT::NodeStatus::SUCCESS;
 }
 
@@ -71,6 +72,7 @@ BT::NodeStatus ComputeAndTrackRouteAction::on_aborted()
   resetFeedbackAndOutputPorts();
   setOutput("execution_duration", builtin_interfaces::msg::Duration());
   setOutput("error_code_id", result_.result->error_code);
+  setOutput("error_msg", result_.result->error_msg);
   return BT::NodeStatus::FAILURE;
 }
 
@@ -80,6 +82,7 @@ BT::NodeStatus ComputeAndTrackRouteAction::on_cancelled()
   // Set empty error code, action was cancelled
   setOutput("execution_duration", builtin_interfaces::msg::Duration());
   setOutput("error_code_id", ActionResult::NONE);
+  setOutput("error_msg", "");
   return BT::NodeStatus::SUCCESS;
 }
 
@@ -140,6 +143,7 @@ void ComputeAndTrackRouteAction::on_wait_for_result(
     setOutput("route", feedback_.route);
     setOutput("path", feedback_.path);
     setOutput("rerouted", feedback_.rerouted);
+    setOutput("operations_triggered", feedback_.operations_triggered);
   }
 }
 
@@ -153,12 +157,14 @@ void ComputeAndTrackRouteAction::resetFeedbackAndOutputPorts()
   feedback_.route = empty_route;
   feedback_.path = empty_path;
   feedback_.rerouted = false;
+  feedback_.operations_triggered.clear();
   setOutput("last_node_id", feedback_.last_node_id);
   setOutput("next_node_id", feedback_.next_node_id);
   setOutput("current_edge_id", feedback_.current_edge_id);
   setOutput("route", feedback_.route);
   setOutput("path", feedback_.path);
   setOutput("rerouted", feedback_.rerouted);
+  setOutput("operations_triggered", feedback_.operations_triggered);
 }
 
 }  // namespace nav2_behavior_tree

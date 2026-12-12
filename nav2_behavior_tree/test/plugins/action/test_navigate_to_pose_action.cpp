@@ -14,9 +14,11 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <chrono>
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/point.hpp"
@@ -24,7 +26,7 @@
 
 #include "behaviortree_cpp/bt_factory.h"
 
-#include "utils/test_action_server.hpp"
+#include "nav2_behavior_tree/utils/test_action_server.hpp"
 #include "nav2_behavior_tree/plugins/action/navigate_to_pose_action.hpp"
 
 class NavigateToPoseActionServer : public TestActionServer<nav2_msgs::action::NavigateToPose>
@@ -51,7 +53,7 @@ class NavigateToPoseActionTestFixture : public ::testing::Test
 public:
   static void SetUpTestCase()
   {
-    node_ = std::make_shared<rclcpp::Node>("navigate_to_pose_action_test_fixture");
+    node_ = std::make_shared<nav2::LifecycleNode>("navigate_to_pose_action_test_fixture");
     factory_ = std::make_shared<BT::BehaviorTreeFactory>();
 
     config_ = new BT::NodeConfiguration();
@@ -101,13 +103,13 @@ public:
   static std::shared_ptr<NavigateToPoseActionServer> action_server_;
 
 protected:
-  static rclcpp::Node::SharedPtr node_;
+  static nav2::LifecycleNode::SharedPtr node_;
   static BT::NodeConfiguration * config_;
   static std::shared_ptr<BT::BehaviorTreeFactory> factory_;
   static std::shared_ptr<BT::Tree> tree_;
 };
 
-rclcpp::Node::SharedPtr NavigateToPoseActionTestFixture::node_ = nullptr;
+nav2::LifecycleNode::SharedPtr NavigateToPoseActionTestFixture::node_ = nullptr;
 std::shared_ptr<NavigateToPoseActionServer>
 NavigateToPoseActionTestFixture::action_server_ = nullptr;
 BT::NodeConfiguration * NavigateToPoseActionTestFixture::config_ = nullptr;
@@ -128,6 +130,9 @@ TEST_F(NavigateToPoseActionTestFixture, test_tick)
   tree_ = std::make_shared<BT::Tree>(factory_->createTreeFromText(xml_txt, config_->blackboard));
 
   geometry_msgs::msg::PoseStamped pose;
+  pose.pose.position.x = 1.5;
+  pose.pose.orientation.w = 1.0;
+  config_->blackboard->set("goal", pose);
 
   // tick until node succeeds
   while (tree_->rootNode()->status() != BT::NodeStatus::SUCCESS) {
@@ -153,6 +158,34 @@ TEST_F(NavigateToPoseActionTestFixture, test_tick)
 
   EXPECT_EQ(action_server_->getCurrentGoal()->pose, pose);
   EXPECT_EQ(tree_->rootNode()->status(), BT::NodeStatus::SUCCESS);
+}
+
+TEST_F(NavigateToPoseActionTestFixture, test_tick_missing_goal)
+{
+  // goal port remapped to a blackboard entry that was never set
+  std::string xml_txt =
+    R"(
+      <root BTCPP_format="4">
+        <BehaviorTree ID="MainTree">
+            <NavigateToPose goal="{unset_goal}" error_code_id="{error_code}"
+                error_msg="{error_msg}" />
+        </BehaviorTree>
+      </root>)";
+
+  tree_ = std::make_shared<BT::Tree>(factory_->createTreeFromText(xml_txt, config_->blackboard));
+
+  const auto last_goal = action_server_->getCurrentGoal();
+
+  // no goal must be sent; the node fails right away
+  EXPECT_EQ(tree_->rootNode()->executeTick(), BT::NodeStatus::FAILURE);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_EQ(action_server_->getCurrentGoal(), last_goal);
+  EXPECT_EQ(
+    config_->blackboard->get<uint16_t>("error_code"),
+    nav2_msgs::action::NavigateToPose::Result::SEND_GOAL_FAILURE);
+  EXPECT_EQ(
+    config_->blackboard->get<std::string>("error_msg"),
+    "NavigateToPoseAction: goal not provided");
 }
 
 int main(int argc, char ** argv)
