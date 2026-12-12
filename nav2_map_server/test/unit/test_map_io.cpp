@@ -152,6 +152,27 @@ TEST_F(MapIOTester, loadSaveValidPGM)
   verifyMapMsg(map_msg);
 }
 
+// Save a map whose resolution needs more than 3 decimals and check that loading
+// it back gives the same resolution
+TEST_F(MapIOTester, saveKeepsFineResolution)
+{
+  LoadParameters loadParameters;
+  fillLoadParameters(path(TEST_DIR) / path(g_valid_pgm_file), loadParameters);
+
+  nav_msgs::msg::OccupancyGrid map_msg;
+  ASSERT_NO_THROW(loadMapFromFile(loadParameters, map_msg));
+  map_msg.info.resolution = 0.0125;
+
+  SaveParameters saveParameters;
+  fillSaveParameters(path(g_tmp_dir) / path(g_valid_map_name), "pgm", saveParameters);
+  ASSERT_TRUE(saveMapToFile(map_msg, saveParameters));
+
+  LoadParameters savedParameters;
+  ASSERT_NO_THROW(
+    savedParameters = loadMapYaml(path(g_tmp_dir) / path(g_valid_yaml_file)));
+  EXPECT_FLOAT_EQ(savedParameters.resolution, 0.0125);
+}
+
 // Load a valid reference PNG file. Check obtained OccupancyGrid message for consistency:
 // loaded image should match the known dimensions and content of the file.
 // Save obtained OccupancyGrid message into a tmp PNG file. Then load back saved tmp file
@@ -245,6 +266,38 @@ TEST_F(MapIOTester, loadSaveMapModes)
   ASSERT_EQ(status, LOAD_MAP_SUCCESS);
 
   verifyMapMsg(map_msg);
+}
+
+// Saving in Scale mode must invert the loader's threshold scaling, otherwise
+// in-between occupancy values are silently rescaled on every round trip.
+TEST_F(MapIOTester, saveScaleModeRoundTripsIntermediateValues)
+{
+  nav_msgs::msg::OccupancyGrid map_msg;
+  map_msg.header.frame_id = "map";
+  map_msg.info.width = 101;
+  map_msg.info.height = 1;
+  map_msg.info.resolution = g_valid_image_res;
+  map_msg.info.origin.position.x = 0.0;
+  map_msg.info.origin.position.y = 0.0;
+  map_msg.info.origin.orientation.w = 1.0;
+  map_msg.data.resize(101);
+  for (int i = 0; i < 101; i++) {
+    map_msg.data[i] = static_cast<int8_t>(i);
+  }
+
+  SaveParameters save_parameters;
+  fillSaveParameters(path(g_tmp_dir) / path("scale_roundtrip"), "png", save_parameters);
+  save_parameters.mode = MapMode::Scale;
+  ASSERT_TRUE(saveMapToFile(map_msg, save_parameters));
+
+  nav_msgs::msg::OccupancyGrid loaded;
+  ASSERT_EQ(
+    loadMapFromYaml(path(g_tmp_dir) / path("scale_roundtrip.yaml"), loaded),
+    LOAD_MAP_SUCCESS);
+  ASSERT_EQ(loaded.info.width, 101u);
+  for (int i = 0; i < 101; i++) {
+    EXPECT_EQ(static_cast<int>(loaded.data[i]), i);
+  }
 }
 
 // Load a map holding every gray level in Scale mode. Gray levels between the two

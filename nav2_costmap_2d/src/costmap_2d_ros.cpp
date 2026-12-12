@@ -124,6 +124,7 @@ void Costmap2DROS::init()
 
 Costmap2DROS::~Costmap2DROS()
 {
+  layered_costmap_.reset();
 }
 
 nav2::CallbackReturn
@@ -553,6 +554,9 @@ Costmap2DROS::mapUpdateLoop(double frequency)
   RCLCPP_DEBUG(get_logger(), "Entering loop");
 
   nav2::Rate r(this, frequency);    // 200ms by default
+  // Publication is checked once per update cycle, so a publish is due within half an update
+  // period of its scheduled time.
+  const rclcpp::Duration publish_tolerance = rclcpp::Duration::from_seconds(0.5 / frequency);
 
   while (rclcpp::ok() && !map_update_thread_shutdown_) {
     nav2_util::ExecutionTimer timer;
@@ -578,8 +582,10 @@ Costmap2DROS::mapUpdateLoop(double frequency)
         }
 
         auto current_time = now();
-        const bool publish_due = last_publish_ + publish_cycle_ < current_time ||
-          current_time < last_publish_;  // Time moved backwards, e.g. switching to sim_time.
+        const bool publish_due =
+          next_publish_time_ - current_time <= publish_tolerance ||
+          // Time moved backwards, e.g. switching to sim_time.
+          next_publish_time_ - current_time > publish_cycle_;
         if (publish_due || costmap_publisher_->isRepublishRequested()) {
           RCLCPP_DEBUG(get_logger(), "Publish costmap at %s", name_.c_str());
           costmap_publisher_->publishCostmap();
@@ -593,7 +599,13 @@ Costmap2DROS::mapUpdateLoop(double frequency)
 
         // Subscriber requests do not postpone the regular publication schedule.
         if (publish_due) {
-          last_publish_ = current_time;
+          next_publish_time_ += publish_cycle_;
+          // Resynchronize when more than a cycle behind or ahead, e.g. at startup or a time jump.
+          if (current_time > next_publish_time_ ||
+            next_publish_time_ - current_time > publish_cycle_ * 2.0)
+          {
+            next_publish_time_ = current_time + publish_cycle_;
+          }
         }
       }
     }
@@ -857,10 +869,8 @@ Costmap2DROS::updateParametersCallback(const std::vector<rclcpp::Parameter> & pa
     if (param_type == ParameterType::PARAMETER_DOUBLE) {
       if (param_name == "robot_radius") {
         robot_radius_ = parameter.as_double();
-        // Set the footprint
-        if (use_radius_) {
-          setRobotFootprint(makeFootprintFromRadius(robot_radius_));
-        }
+        use_radius_ = true;
+        setRobotFootprint(makeFootprintFromRadius(robot_radius_));
       } else if (param_name == "footprint_padding") {
         footprint_padding_ = parameter.as_double();
 #ifdef __cpp_lib_atomic_shared_ptr
@@ -903,6 +913,7 @@ Costmap2DROS::updateParametersCallback(const std::vector<rclcpp::Parameter> & pa
         footprint_ = parameter.as_string();
         std::vector<geometry_msgs::msg::Point> new_footprint;
         if (makeFootprintFromString(footprint_, new_footprint)) {
+          use_radius_ = false;
           setRobotFootprint(new_footprint);
         }
       } else if (param_name == "robot_base_frame") {
