@@ -66,7 +66,8 @@ CollisionMonitor::on_configure(const rclcpp_lifecycle::State & state)
     shared_from_this(),
     cmd_vel_in_topic,
     std::bind(&CollisionMonitor::cmdVelInCallbackUnstamped, this, std::placeholders::_1),
-    std::bind(&CollisionMonitor::cmdVelInCallbackStamped, this, std::placeholders::_1));
+    std::bind(&CollisionMonitor::cmdVelInCallbackStamped, this, std::placeholders::_1),
+    nav2::qos::StandardTopicQoS(1));
 
   auto node = shared_from_this();
   cmd_vel_out_pub_ = std::make_unique<nav2_util::TwistPublisher>(node, cmd_vel_out_topic);
@@ -456,6 +457,7 @@ void CollisionMonitor::process(const Velocity & cmd_vel_in, const std_msgs::msg:
       {
         action_polygon = nullptr;
         robot_action.polygon_name = "invalid source";
+        robot_action.invalid_source = source->getSourceName();
         robot_action.action_type = STOP;
         robot_action.req_vel.x = 0.0;
         robot_action.req_vel.y = 0.0;
@@ -507,6 +509,18 @@ void CollisionMonitor::process(const Velocity & cmd_vel_in, const std_msgs::msg:
     // Update polygon coordinates
     polygon->updatePolygon(cmd_vel_in);
 
+    if (!polygon->isShapeSet()) {
+      // A dynamic polygon/footprint with no valid shape yet gives no protection: stop
+      action_polygon = polygon;
+      robot_action.polygon_name = polygon->getName();
+      robot_action.action_type = STOP;
+      robot_action.req_vel.x = 0.0;
+      robot_action.req_vel.y = 0.0;
+      robot_action.req_vel.tw = 0.0;
+      robot_action.triggering_points.clear();
+      break;
+    }
+
     const ActionType at = polygon->getActionType();
     if (at == STOP || at == SLOWDOWN || at == LIMIT) {
       // Process STOP/SLOWDOWN for the selected polygon
@@ -547,10 +561,6 @@ bool CollisionMonitor::processStopSlowdownLimit(
   const Velocity & velocity,
   Action & robot_action) const
 {
-  if (!polygon->isShapeSet()) {
-    return false;
-  }
-
   // Single pass: collect in-polygon points while isTriggered counts them.
   std::vector<Point> triggering_points;
   if (polygon->isTriggered(sources_collision_points_map, triggering_points)) {
@@ -611,10 +621,6 @@ bool CollisionMonitor::processApproach(
   const Velocity & velocity,
   Action & robot_action) const
 {
-  if (!polygon->isShapeSet()) {
-    return false;
-  }
-
   // Obtain time before a collision, capturing the responsible points at the collision step.
   std::vector<Point> triggering_points;
   const double collision_time = polygon->getCollisionTime(sources_collision_points_map, velocity,
@@ -644,31 +650,44 @@ void CollisionMonitor::notifyActionState(
     if (robot_action.polygon_name == "invalid source") {
       RCLCPP_WARN(
         get_logger(),
-        "Robot to stop due to invalid source."
+        "Robot to stop due to invalid source: %s."
         " Either due to data not published yet, or to lack of new data received within the"
-        " sensor timeout, or if impossible to transform data to base frame");
+        " sensor timeout, or if impossible to transform data to base frame",
+        robot_action.invalid_source.c_str());
+    } else if (!action_polygon->isShapeSet()) {
+      RCLCPP_WARN(
+        get_logger(),
+        "Robot to stop due to %s polygon whose shape is not set yet."
+        " Either the polygon/footprint topic was not published yet, the shape could not"
+        " be transformed to the base frame, or no velocity polygon covers the current velocity",
+        action_polygon->getName().c_str());
     } else {
       RCLCPP_INFO(
         get_logger(),
-        "Robot to stop due to %s polygon",
-        action_polygon->getName().c_str());
+        "Robot to stop due to %s polygon, triggered by: %s",
+        action_polygon->getName().c_str(),
+        summariseTriggeringSources(robot_action.triggering_points).c_str());
     }
   } else if (robot_action.action_type == SLOWDOWN) {
     RCLCPP_INFO(
       get_logger(),
-      "Robot to slowdown for %f percents due to %s polygon",
+      "Robot to slowdown for %f percents due to %s polygon, triggered by: %s",
       action_polygon->getSlowdownRatio() * 100,
-      action_polygon->getName().c_str());
+      action_polygon->getName().c_str(),
+      summariseTriggeringSources(robot_action.triggering_points).c_str());
   } else if (robot_action.action_type == LIMIT) {
     RCLCPP_INFO(
       get_logger(),
-      "Robot to limit speed due to %s polygon",
-      action_polygon->getName().c_str());
+      "Robot to limit speed due to %s polygon, triggered by: %s",
+      action_polygon->getName().c_str(),
+      summariseTriggeringSources(robot_action.triggering_points).c_str());
   } else if (robot_action.action_type == APPROACH) {
     RCLCPP_INFO(
       get_logger(),
-      "Robot to approach for %f seconds away from collision",
-      action_polygon->getTimeBeforeCollision());
+      "Robot to approach for %f seconds away from collision due to %s polygon, triggered by: %s",
+      action_polygon->getTimeBeforeCollision(),
+      action_polygon->getName().c_str(),
+      summariseTriggeringSources(robot_action.triggering_points).c_str());
   } else {  // robot_action.action_type == DO_NOTHING
     RCLCPP_INFO(
       get_logger(),
