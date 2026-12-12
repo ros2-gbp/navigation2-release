@@ -46,7 +46,7 @@ NavigateThroughPosesNavigator::configure(
     getName() + ".waypoint_statuses_blackboard_id",
     std::string("waypoint_statuses"));
 
-  search_window_ = node->declare_or_get_parameter(getName() + "search_window", 2.0);
+  search_window_ = node->declare_or_get_parameter(getName() + ".search_window", 2.0);
 
   // Odometry smoother object for getting current speed
   odom_smoother_ = odom_smoother;
@@ -82,6 +82,13 @@ NavigateThroughPosesNavigator::getDefaultBTFilepath(
 bool
 NavigateThroughPosesNavigator::goalReceived(ActionT::Goal::ConstSharedPtr goal)
 {
+  if (!bt_action_server_->loadBehaviorTree(goal->behavior_tree)) {
+    bt_action_server_->setInternalError(
+      ActionT::Result::FAILED_TO_LOAD_BEHAVIOR_TREE,
+      "Error loading BT: " + goal->behavior_tree + ". Navigation canceled.");
+    return false;
+  }
+
   return initializeGoalPoses(goal);
 }
 
