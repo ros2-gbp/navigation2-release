@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 
@@ -55,10 +56,8 @@ void GracefulController::configure(
     params_->v_linear_min, params_->v_linear_max, params_->v_angular_max);
 
   // Initialize footprint collision checker
-  if (params_->use_collision_detection) {
-    collision_checker_ = std::make_unique<nav2_costmap_2d::
-        FootprintCollisionChecker<nav2_costmap_2d::Costmap2D *>>(costmap_ros_->getCostmap());
-  }
+  collision_checker_ = std::make_unique<nav2_costmap_2d::
+      FootprintCollisionChecker<nav2_costmap_2d::Costmap2D *>>(costmap_ros_->getCostmap());
 
   double max_valid_cost = costmap_ros_->getUseRadius() ?
     static_cast<double>(nav2_costmap_2d::MAX_NON_OBSTACLE) :
@@ -350,7 +349,9 @@ bool GracefulController::validateTargetPoseOnApproach(
 
     // Check if the final rotation path is risky
     double safety_threshold = max_valid_cost - static_cast<double>(params_->obstacle_cost_margin);
-    if (getMaxCost(trajectory, costmap_transform) >= safety_threshold) {
+    if (params_->use_collision_detection &&
+      getMaxCost(trajectory, costmap_transform) >= safety_threshold)
+    {
       // Try to find a better approach by searching spiral curves
       findBestApproachTrajectory(
             approach_pose, dist_to_target, costmap_transform, max_valid_cost, trajectory,
@@ -389,12 +390,15 @@ bool GracefulController::simulateTrajectory(
   double resolution = costmap_ros_->getCostmap()->getResolution();
   double dt = (params_->v_linear_max > 0.0) ? resolution / params_->v_linear_max : 0.0;
 
-  // Set max iter to avoid infinite loop
-  unsigned int max_iter = 3 *
-    std::hypot(motion_target.pose.position.x, motion_target.pose.position.y) / resolution;
+  // Stop when a step no longer gets closer to the target (rotating in place doesn't count)
+  double epsilon = 0.01 * resolution;
+  double previous_distance;
+  bool moved;
 
   // Generate path
   do{
+    previous_distance = distance;
+    moved = false;
     if (sim_initial_rotation) {
       // Compute rotation velocity
       double next_pose_yaw = tf2::getYaw(next_pose.pose.orientation);
@@ -421,6 +425,7 @@ bool GracefulController::simulateTrajectory(
       // Apply velocities to calculate next pose
       next_pose.pose = control_law_->calculateNextPose(
         dt, motion_target.pose, next_pose.pose, backward);
+      moved = true;
     }
 
     // Add the pose to the trajectory for visualization
@@ -450,9 +455,10 @@ bool GracefulController::simulateTrajectory(
 
     // Check if we reach the goal
     distance = nav2_util::geometry_utils::euclidean_distance(motion_target.pose, next_pose.pose);
-  }while(distance > resolution && trajectory.poses.size() < max_iter);
+  }while(distance > resolution && (!moved || previous_distance - distance >= epsilon));
 
-  return true;
+  // The trajectory is only valid if the target has been reached
+  return distance <= resolution;
 }
 
 geometry_msgs::msg::Twist GracefulController::rotateToTarget(double angle_to_target)
@@ -463,6 +469,7 @@ geometry_msgs::msg::Twist GracefulController::rotateToTarget(double angle_to_tar
   vel.angular.z = std::copysign(1.0, vel.angular.z) * std::max(
     abs(vel.angular.z),
     params_->v_angular_min_in_place);
+  vel.angular.z = std::clamp(vel.angular.z, -params_->v_angular_max, params_->v_angular_max);
   return vel;
 }
 
@@ -582,12 +589,13 @@ bool GracefulController::findBestApproachTrajectory(
   bool found_valid = false;
   double best_eta = std::numeric_limits<double>::max();
 
+  // Prioritize previously selected approach angles by starting the search from them.
+  // The start angle is fixed here because safe_approach_angle_ is updated inside the loop.
+  const double start_angle = safe_approach_angle_.value_or(0.0);
+
   for (int i = 0; i < 2 * M_PI / params_->final_rotation_search_step; ++i) {
-    double angle = static_cast<double>(i) * params_->final_rotation_search_step;
-    // Prioritize previously selected approach angles
-    if (safe_approach_angle_.has_value()) {
-      angle += safe_approach_angle_.value();
-    }
+    double angle = angles::normalize_angle(
+      start_angle + static_cast<double>(i) * params_->final_rotation_search_step);
 
     // Create candidate pose
     auto candidate_pose = target_pose;
@@ -601,7 +609,11 @@ bool GracefulController::findBestApproachTrajectory(
           candidate_pose, dist_to_target, candidate_path, costmap_transform,
           candidate_cmd_vel))
     {
+      // Discard unsafe candidates before comparing them, so they cannot hide safe ones
       double candidate_cost = getMaxCost(candidate_path, costmap_transform);
+      if (candidate_cost >= safety_cost) {
+        continue;
+      }
 
       bool reversing = false;
       if (params_->allow_backward && target_pose.pose.position.x < 0.0) {
@@ -626,17 +638,15 @@ bool GracefulController::findBestApproachTrajectory(
       // Selection logic: Pick the fastest among the safe ones
       if (eta < best_eta) {
         best_eta = eta;
-        if (candidate_cost < safety_cost) {
-          best_trajectory = candidate_path;
-          best_cmd_vel = candidate_cmd_vel;
-          target_pose = candidate_pose;
-          found_valid = true;
-          // Reuse known safe approach angle if still valid
-          if (safe_approach_angle_.value_or(1e3 /*Never in (-PI, PI]*/) == angle) {
-            break;
-          }
-          safe_approach_angle_ = angle;
+        best_trajectory = candidate_path;
+        best_cmd_vel = candidate_cmd_vel;
+        target_pose = candidate_pose;
+        found_valid = true;
+        // Reuse known safe approach angle if still valid
+        if (i == 0 && safe_approach_angle_.has_value()) {
+          break;
         }
+        safe_approach_angle_ = angle;
       }
     }
   }
