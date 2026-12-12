@@ -55,7 +55,7 @@ FollowingServer::on_configure(const rclcpp_lifecycle::State & /*state*/)
   following_action_server_ = node->create_action_server<FollowObject>(
     "follow_object",
     std::bind(&FollowingServer::followObject, this),
-    nullptr, nullptr, std::chrono::milliseconds(500),
+    nullptr, std::chrono::milliseconds(500),
     true);
 
   // Create the controller
@@ -146,7 +146,7 @@ FollowingServer::on_shutdown(const rclcpp_lifecycle::State &)
 
 template<typename ActionT>
 void FollowingServer::getPreemptedGoalIfRequested(
-  typename std::shared_ptr<const typename ActionT::Goal> goal,
+  typename std::shared_ptr<const typename ActionT::Goal> & goal,
   const typename nav2::SimpleActionServer<ActionT>::SharedPtr & action_server)
 {
   if (action_server->is_preempt_requested()) {
@@ -478,7 +478,7 @@ bool FollowingServer::rotateToObject(
       }
 
       geometry_msgs::msg::Twist current_vel;
-      current_vel.angular.z = odom_sub_->getRawTwist().angular.z;
+      current_vel.angular.z = odom_sub_->getTwist().angular.z;
 
       auto command = std::make_unique<geometry_msgs::msg::TwistStamped>();
       command->header = robot_pose.header;
