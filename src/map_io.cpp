@@ -559,7 +559,12 @@ void tryWriteMapToFile(
               pixel = Magick::ColorGray{0.5};
               pixel.alphaQuantum(TransparentOpacity);
             } else {
-              pixel = Magick::ColorGray{(100.0 - map_cell) / 100.0};
+              // Mirror the loader's threshold scaling so a saved map reloads unchanged.
+              const double gray = 1.0 -
+                (save_parameters.free_thresh + (map_cell / 100.0) *
+                (save_parameters.occupied_thresh - save_parameters.free_thresh));
+              // Snap to an 8-bit level, otherwise the stored gray truncates and drops a step.
+              pixel = Magick::ColorGray{std::round(gray * 255.0) / 255.0};
             }
             break;
           case MapMode::Raw:
@@ -606,7 +611,7 @@ void tryWriteMapToFile(
     e << YAML::Key << "mode" << YAML::Value << map_mode_to_string(save_parameters.mode);
     e << YAML::Key << "resolution" << YAML::Value << to_string_with_precision(
       map.info.resolution,
-      3);
+      4);
     e << YAML::Key << "origin" << YAML::Flow << YAML::BeginSeq <<
       to_string_with_precision(map.info.origin.position.x, 3) <<
       to_string_with_precision(map.info.origin.position.y, 3) << yaw << YAML::EndSeq;
