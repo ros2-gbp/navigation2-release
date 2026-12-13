@@ -51,13 +51,13 @@ DockingServer::on_configure(const rclcpp_lifecycle::State & state)
   docking_action_server_ = node->create_action_server<DockRobot>(
     "dock_robot",
     std::bind(&DockingServer::dockRobot, this),
-    nullptr, nullptr, std::chrono::milliseconds(500),
+    nullptr, std::chrono::milliseconds(500),
     true);
 
   undocking_action_server_ = node->create_action_server<UndockRobot>(
     "undock_robot",
     std::bind(&DockingServer::undockRobot, this),
-    nullptr, nullptr, std::chrono::milliseconds(500),
+    nullptr, std::chrono::milliseconds(500),
     true);
 
   // Create composed utilities
@@ -140,7 +140,7 @@ DockingServer::on_shutdown(const rclcpp_lifecycle::State &)
 
 template<typename ActionT>
 void DockingServer::getPreemptedGoalIfRequested(
-  typename std::shared_ptr<const typename ActionT::Goal> goal,
+  typename std::shared_ptr<const typename ActionT::Goal> & goal,
   const typename nav2::SimpleActionServer<ActionT>::SharedPtr & action_server)
 {
   if (action_server->is_preempt_requested()) {
@@ -448,7 +448,7 @@ void DockingServer::rotateToDock(const geometry_msgs::msg::PoseStamped & dock_po
     }
 
     auto current_vel = std::make_unique<geometry_msgs::msg::TwistStamped>();
-    current_vel->twist.angular.z = odom_sub_->getRawTwist().angular.z;
+    current_vel->twist.angular.z = odom_sub_->getTwist().angular.z;
 
     auto command = std::make_unique<geometry_msgs::msg::TwistStamped>();
     command->header = robot_pose.header;
@@ -672,8 +672,10 @@ void DockingServer::undockRobot()
       "Attempting to undock robot of dock type %s.", dock->getName().c_str());
 
     // Check if the robot is docked before proceeding
-    if (dock->isCharger() && (!dock->isDocked() && !dock->isCharging())) {
+    if (!dock->isDocked() && (!dock->isCharger() || !dock->isCharging())) {
       RCLCPP_INFO(get_logger(), "Robot is not in the dock, no need to undock");
+      result->success = true;
+      undocking_action_server_->succeeded_current(result);
       return;
     }
 
